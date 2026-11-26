@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Calendar } from "@/components/ui/calendar";
+import { StudentGoogleCalendarBadge } from "@/components/GoogleCalendarConnect";
 import { Calendar as CalendarIcon, Plus, Clock, User, Search, CalendarDays, Trash2, Users, Edit, Bell, List, CheckCircle2 } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -348,6 +349,9 @@ export default function AdminPlanner() {
                   {selectedStudent.user?.firstName} {selectedStudent.user?.lastName}
                 </span>
                 <Badge variant="secondary" className="ml-2">ID: STU-{selectedStudent.adminStudentId}</Badge>
+                <span className="ml-2">
+                  <StudentGoogleCalendarBadge studentId={selectedStudent.adminStudentId} />
+                </span>
               </div>
             )}
           </div>

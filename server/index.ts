@@ -5,6 +5,9 @@ import iconv from "iconv-lite";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { storage } from "./storage";
+import { purgeExpiredArchives } from "./archive";
+import { jsonReplacer } from "./security";
+import { isLocalDatabase } from "./isLocalDatabase";
 
 // Force iconv-lite to eagerly load its encodings at startup.
 // Without this, the lazy require('../encodings') inside iconv.getCodec()
@@ -16,6 +19,9 @@ const app = express();
 // Set trust proxy before any session middleware for security
 // This enables proper HTTPS detection when behind reverse proxy (like Replit)
 app.set("trust proxy", 1);
+
+// Strip password hashes and other account secrets from every JSON response
+app.set("json replacer", jsonReplacer);
 
 // HTTPS Enforcement Middleware (Production Only)
 // Note: Skip redirect for internal/localhost requests (Replit health checks use plain HTTP internally)
@@ -171,6 +177,16 @@ app.use((req, res, next) => {
 (async () => {
   const server = await registerRoutes(app);
 
+  // Dev/test convenience: make sure the documented test logins exist (never in production).
+  if (process.env.NODE_ENV !== "production" && !process.env.PROD_DATABASE_URL) {
+    try {
+      const { seedTestAccounts } = await import("./seedTestAccounts");
+      await seedTestAccounts();
+    } catch (error) {
+      console.error("[seed] Could not create test accounts (is the database schema set up? run `npm run db:push:local`):", error);
+    }
+  }
+
   app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
     const status = err.status || err.statusCode || 500;
 
@@ -198,11 +214,15 @@ app.use((req, res, next) => {
   // ALWAYS serve the app on port 5000
   // this serves both the API and the client.
   // It is the only port that is not firewalled.
-  const port = 5000;
+  const port = Number(process.env.PORT) || 5000;
+  // A local development server (published test logins, source files served by Vite) is only
+  // reachable from this machine. Set HOST=0.0.0.0 to expose it deliberately.
+  const host = process.env.HOST ||
+    (process.env.NODE_ENV !== "production" && isLocalDatabase() ? "127.0.0.1" : "0.0.0.0");
   server.listen({
     port,
-    host: "0.0.0.0",
-    reusePort: true,
+    host,
+    reusePort: process.platform !== "win32", // unsupported on Windows
   }, () => {
     log(`serving on port ${port}`);
 
@@ -216,6 +236,16 @@ app.use((req, res, next) => {
         console.error("Error creating event reminders:", error);
       }
     }, 60 * 60 * 1000); // Run every hour (60 minutes * 60 seconds * 1000 milliseconds)
+
+    // Clear the details of accounts archived for longer than the retention period
+    const runArchivePurge = () =>
+      purgeExpiredArchives()
+        .then((count) => {
+          if (count > 0) log(`Cleared ${count} archived account(s) past the retention period`);
+        })
+        .catch((error) => console.error("Error clearing expired archives:", error));
+    runArchivePurge();
+    setInterval(runArchivePurge, 60 * 60 * 1000);
 
     // Also run immediately when server starts
     storage.createEventReminders().then(() => {

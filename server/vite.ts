@@ -5,6 +5,7 @@ import { createServer as createViteServer, createLogger } from "vite";
 import { type Server } from "http";
 import viteConfig from "../vite.config";
 import { nanoid } from "nanoid";
+import { isLocalDatabase } from "./isLocalDatabase";
 
 const viteLogger = createLogger();
 
@@ -23,19 +24,21 @@ export async function setupVite(app: Express, server: Server) {
   const serverOptions = {
     middlewareMode: true as const,
     hmr: { server },
-    allowedHosts: true as const,
+    // Any Host header is needed on hosted previews; locally, Vite's defaults block DNS rebinding
+    allowedHosts: isLocalDatabase() ? undefined : (true as const),
+    // Only the client source may be read through the dev server, not uploads, .env or the rest
+    fs: {
+      strict: true,
+      allow: ["client", "shared", "node_modules"].map((dir) => path.resolve(import.meta.dirname, "..", dir)),
+      deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**", "*cookies*.txt", "test-credentials.txt"],
+    },
   };
 
   const vite = await createViteServer({
     ...viteConfig,
     configFile: false,
-    customLogger: {
-      ...viteLogger,
-      error: (msg, options) => {
-        viteLogger.error(msg, options);
-        process.exit(1);
-      },
-    },
+    // Log errors without exiting: a request for a blocked file must not stop the server
+    customLogger: viteLogger,
     server: serverOptions,
     appType: "custom",
   });

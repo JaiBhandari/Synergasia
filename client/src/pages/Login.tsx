@@ -65,7 +65,15 @@ function OrganicAnimation() {
 }
 
 export default function Login() {
-  const [email, setEmail] = useState("");
+  // Persist the email draft so an accidental reload (e.g. dev HMR reconnect after
+  // switching tabs) doesn't wipe it. The password is deliberately never stored.
+  const [email, setEmail] = useState(() => {
+    try {
+      return sessionStorage.getItem("login-email-draft") ?? "";
+    } catch {
+      return "";
+    }
+  });
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const { toast } = useToast();
@@ -92,6 +100,9 @@ export default function Login() {
           student: '/student/dashboard',
           developer: '/developer/dashboard',
         };
+        try {
+          sessionStorage.removeItem("login-email-draft");
+        } catch {}
         window.location.href = dashboardMap[role] ?? '/login';
       } else {
         const error = await response.json();
@@ -174,7 +185,12 @@ export default function Login() {
                     id="email"
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(e) => {
+                      setEmail(e.target.value);
+                      try {
+                        sessionStorage.setItem("login-email-draft", e.target.value);
+                      } catch {}
+                    }}
                     required
                     className="h-12 font-ui bg-white/50 border-border/60 focus:border-foreground/30 transition-colors"
                     placeholder="your@email.com"

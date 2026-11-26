@@ -1,4 +1,5 @@
 import * as client from "openid-client";
+import { randomBytes } from "crypto";
 import { Strategy, type VerifyFunction } from "openid-client/passport";
 
 import passport from "passport";
@@ -23,6 +24,14 @@ const getOidcConfig = memoize(
   { maxAge: 3600 * 1000 }
 );
 
+// A secret that is published in the source must never sign production sessions
+function sessionSecret() {
+  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
+  if (process.env.NODE_ENV !== "production") return "synergasia-secret-key";
+  console.warn("[AUTH] SESSION_SECRET is not set; using a temporary random one (sessions end on restart)");
+  return randomBytes(32).toString("hex");
+}
+
 export function getSession() {
   const sessionTtl = 7 * 24 * 60 * 60 * 1000; // 1 week
   const pgStore = connectPg(session);
@@ -36,7 +45,7 @@ export function getSession() {
     errorLog: () => {}, // Disable error logging for cleanup operations
   });
   return session({
-    secret: process.env.SESSION_SECRET || "synergasia-secret-key",
+    secret: sessionSecret(),
     store: sessionStore,
     resave: false,
     saveUninitialized: false,

@@ -12,6 +12,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
 import { Calendar } from "@/components/ui/calendar";
+import { StudentGoogleCalendarBadge } from "@/components/GoogleCalendarConnect";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { Calendar as CalendarIcon, Plus, Clock, User, Search, CalendarDays, Trash2, Bell, List, Info } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
@@ -464,6 +465,11 @@ export default function CounselorPlanner() {
                   <div className="text-xs text-gray-400">
                     {student.user?.email}
                   </div>
+                  {selectedStudentAdminId === student.adminStudentId && (
+                    <div className="mt-2">
+                      <StudentGoogleCalendarBadge studentId={student.adminStudentId} />
+                    </div>
+                  )}
                 </div>
               ))}
               

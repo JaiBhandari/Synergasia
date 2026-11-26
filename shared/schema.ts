@@ -275,6 +275,21 @@ export const plannerEvents = pgTable("planner_events", {
   startDateIdx: index("planner_events_start_date_idx").on(table.startDate),
 }));
 
+// Google Calendar connections (one per user). Planner events are pushed to a
+// dedicated "Synergasia" calendar in the user's Google account.
+export const googleCalendarConnections = pgTable("google_calendar_connections", {
+  userId: varchar("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  googleEmail: text("google_email"),
+  refreshToken: text("refresh_token").notNull(), // Encrypted field
+  calendarId: varchar("calendar_id"),
+  timeZone: varchar("time_zone"),
+  lastSyncError: text("last_sync_error"),
+  lastSyncedAt: timestamp("last_synced_at"),
+  connectedAt: timestamp("connected_at").defaultNow(),
+});
+
+export type GoogleCalendarConnection = typeof googleCalendarConnections.$inferSelect;
+
 // Documents
 export const documents = pgTable("documents", {
   id: serial("id").primaryKey(),

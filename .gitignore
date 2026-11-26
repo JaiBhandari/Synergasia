@@ -4,3 +4,14 @@ dist
 server/public
 vite.config.ts.*
 *.tar.gz
+.env
+
+test-credentials.txt
+
+# Private data: never commit uploads, sessions or screenshots
+uploads/
+attached_assets/
+*cookies*.txt
+/*.png
+.env.*
+!.env.example

@@ -36,7 +36,7 @@ export default function CounselorDashboard() {
       {/* Stats Cards */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         <Link href="/counselor/tasks">
-          <Card className="cursor-pointer hover:shadow-elevated transition-all duration-200 section-sky" data-testid="card-total-tasks">
+          <Card className="h-full cursor-pointer hover:shadow-elevated transition-all duration-200 section-sky" data-testid="card-total-tasks">
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
                 <div>
@@ -52,7 +52,7 @@ export default function CounselorDashboard() {
         </Link>
 
         <Link href="/counselor/tasks?status=pending">
-          <Card className="cursor-pointer hover:shadow-elevated transition-all duration-200 section-peach" data-testid="card-pending-tasks">
+          <Card className="h-full cursor-pointer hover:shadow-elevated transition-all duration-200 section-peach" data-testid="card-pending-tasks">
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
                 <div>
@@ -68,7 +68,7 @@ export default function CounselorDashboard() {
         </Link>
 
         <Link href="/counselor/tasks?status=in_progress">
-          <Card className="cursor-pointer hover:shadow-elevated transition-all duration-200 section-lavender" data-testid="card-in-progress-tasks">
+          <Card className="h-full cursor-pointer hover:shadow-elevated transition-all duration-200 section-lavender" data-testid="card-in-progress-tasks">
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
                 <div>
@@ -84,7 +84,7 @@ export default function CounselorDashboard() {
         </Link>
 
         <Link href="/counselor/tasks?status=complete">
-          <Card className="cursor-pointer hover:shadow-elevated transition-all duration-200 section-sage" data-testid="card-completed-tasks">
+          <Card className="h-full cursor-pointer hover:shadow-elevated transition-all duration-200 section-sage" data-testid="card-completed-tasks">
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
                 <div>

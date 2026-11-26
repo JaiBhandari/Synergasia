@@ -8,7 +8,9 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from 
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Users, UserPlus, MoreHorizontal, Trash2, Edit2, Eye, Search, Clock } from "lucide-react";
+import { Users, UserPlus, MoreHorizontal, Trash2, Edit2, Eye, Search, Clock, RotateCcw } from "lucide-react";
+import RestoreDialog from "@/components/RestoreDialog";
+import { purgeDate } from "@shared/retention";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { z } from "zod";
@@ -54,6 +56,7 @@ export default function AdminManagement() {
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [selectedAdmin, setSelectedAdmin] = useState<Admin | null>(null);
   const [adminToDelete, setAdminToDelete] = useState<Admin | null>(null);
+  const [adminToRestore, setAdminToRestore] = useState<Admin | null>(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [activeTab, setActiveTab] = useState("active");
 
@@ -90,7 +93,7 @@ export default function AdminManagement() {
       queryClient.invalidateQueries({ queryKey: ["/api/developer/deleted-admins"] });
       setDeleteDialogOpen(false);
       setAdminToDelete(null);
-      toast({ title: "Success", description: "Admin deleted successfully" });
+      toast({ title: "Success", description: "Admin archived" });
     },
     onError: (error: any) => {
       setDeleteDialogOpen(false);
@@ -100,6 +103,23 @@ export default function AdminManagement() {
         description: error.message || "Failed to delete admin",
         variant: "destructive",
       });
+    },
+  });
+
+  const restoreAdminMutation = useMutation({
+    mutationFn: async ({ id, email }: { id: string; email: string }) => {
+      const res = await apiRequest(`/api/users/${id}/restore`, "PUT", { email });
+      return res.json() as Promise<{ message: string }>;
+    },
+    onSuccess: ({ message }) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/developer/admins"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/developer/deleted-admins"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/developer/stats"] });
+      setAdminToRestore(null);
+      toast({ title: "Success", description: message });
+    },
+    onError: (error: Error) => {
+      toast({ title: "Error", description: error.message || "Failed to restore admin", variant: "destructive" });
     },
   });
 
@@ -238,7 +258,7 @@ export default function AdminManagement() {
               data-testid={`delete-admin-${admin.id}`}
             >
               <Trash2 className="h-4 w-4 mr-2" />
-              Delete Admin
+              Archive Admin
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -275,7 +295,8 @@ export default function AdminManagement() {
             {admin.deletedAt && (
               <span className="text-xs text-red-500" data-testid={`deleted-admin-deleted-${admin.id}`}>
                 <Clock className="h-3 w-3 inline mr-1" />
-                Deleted: {new Date(admin.deletedAt).toLocaleDateString()}
+                Archived: {new Date(admin.deletedAt).toLocaleDateString()}. Details are cleared on{" "}
+                {purgeDate(admin.deletedAt).toLocaleDateString()}
               </span>
             )}
           </div>
@@ -284,8 +305,17 @@ export default function AdminManagement() {
       
       <div className="flex items-center space-x-2">
         <Badge variant="destructive" data-testid={`deleted-admin-status-${admin.id}`}>
-          Deleted
+          Archived
         </Badge>
+        <Button
+          variant="outline" size="sm"
+          onClick={() => setAdminToRestore(admin)}
+          className="text-green-600 hover:text-green-700 border-green-200 hover:border-green-300"
+          data-testid={`button-restore-admin-${admin.id}`}
+        >
+          <RotateCcw className="h-4 w-4 mr-1" />
+          Restore
+        </Button>
       </div>
     </div>
   );
@@ -413,7 +443,7 @@ export default function AdminManagement() {
             Active Admins ({filteredAdmins.length})
           </TabsTrigger>
           <TabsTrigger value="deleted" data-testid="tab-deleted-admins">
-            Deleted Admins ({filteredDeletedAdmins.length})
+            Archived Admins ({filteredDeletedAdmins.length})
           </TabsTrigger>
         </TabsList>
         
@@ -448,19 +478,19 @@ export default function AdminManagement() {
         <TabsContent value="deleted" className="mt-6">
           <Card>
             <CardHeader>
-              <CardTitle>Deleted Counseling Firm Administrators</CardTitle>
+              <CardTitle>Archived Counseling Firm Administrators</CardTitle>
             </CardHeader>
             <CardContent>
               {filteredDeletedAdmins.length === 0 ? (
                 <div className="text-center py-12" data-testid="empty-deleted-admins">
                   <Users className="mx-auto h-12 w-12 text-gray-400 mb-4" />
                   <h3 className="text-lg font-medium text-gray-900 mb-2">
-                    {searchTerm ? 'No deleted admins found' : 'No deleted administrators'}
+                    {searchTerm ? 'No archived admins found' : 'No archived administrators'}
                   </h3>
                   <p className="text-gray-500 mb-4">
                     {searchTerm 
                       ? 'Try adjusting your search terms.' 
-                      : 'Deleted admins will appear here for reference.'
+                      : 'Archived admins appear here and can be restored for 6 months.'
                     }
                   </p>
                 </div>
@@ -552,6 +582,18 @@ export default function AdminManagement() {
         </DialogContent>
       </Dialog>
 
+      <RestoreDialog
+        key={adminToRestore?.id ?? "none"}
+        open={!!adminToRestore}
+        onOpenChange={(open) => { if (!open) setAdminToRestore(null); }}
+        onConfirm={(email) => adminToRestore && restoreAdminMutation.mutate({ id: adminToRestore.id, email })}
+        isLoading={restoreAdminMutation.isPending}
+        title="Restore Admin"
+        description="Confirm this admin's original email address. The counselors and students archived along with them are restored too."
+        itemName={adminToRestore ? `${adminToRestore.firstName} ${adminToRestore.lastName}` : ""}
+        itemType="admin"
+      />
+
       {/* Delete Confirmation Dialog */}
       <AlertDialog open={deleteDialogOpen} onOpenChange={(open) => {
         setDeleteDialogOpen(open);
@@ -560,14 +602,14 @@ export default function AdminManagement() {
         <AlertDialogContent data-testid="delete-admin-dialog">
           <AlertDialogHeader>
             <AlertDialogTitle data-testid="delete-admin-dialog-title">
-              Delete Admin
+              Archive Admin
             </AlertDialogTitle>
             <AlertDialogDescription data-testid="delete-admin-dialog-description">
-              Are you sure you want to delete{" "}
+              Are you sure you want to archive{" "}
               <span className="font-semibold">
                 {adminToDelete?.firstName} {adminToDelete?.lastName}
               </span>
-              ? This action cannot be undone and will permanently remove the admin's account and all associated counselors and students.
+              ? Their counselors and students are archived too and can no longer log in. You can restore them for 6 months; after that their personal details are permanently cleared.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -580,7 +622,7 @@ export default function AdminManagement() {
               disabled={deleteAdminMutation.isPending}
               data-testid="confirm-delete-admin"
             >
-              {deleteAdminMutation.isPending ? "Deleting..." : "Delete"}
+              {deleteAdminMutation.isPending ? "Archiving..." : "Archive"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

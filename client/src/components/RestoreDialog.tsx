@@ -20,7 +20,7 @@ interface RestoreDialogProps {
   title: string;
   description: string;
   itemName: string;
-  itemType: "student" | "counselor";
+  itemType: "student" | "counselor" | "admin";
 }
 
 export default function RestoreDialog({

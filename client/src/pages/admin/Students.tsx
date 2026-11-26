@@ -444,7 +444,7 @@ export default function AdminStudents() {
               <span className="font-semibold">
                 {studentToDelete?.user?.firstName} {studentToDelete?.user?.lastName}
               </span>
-              ? This action cannot be undone and will permanently remove the student's account and all associated data.
+              ? The student will be archived and can no longer log in. You can restore them from Archives for 6 months; after that their personal details are permanently cleared.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

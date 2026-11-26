@@ -7,6 +7,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ArrowLeft, Edit, User, GraduationCap, Activity, Target, Clock, Mail, Phone, BookOpen, Key, Building2, Globe } from "lucide-react";
 import { formatDate } from "@/lib/utils";
 import ActivityLocker from "@/components/ActivityLocker";
+import StudentReportButton from "@/components/StudentReportDialog";
 
 export default function ViewStudent() {
   const { id } = useParams();
@@ -159,10 +160,13 @@ export default function ViewStudent() {
             </p>
           </div>
         </div>
-        <Button onClick={() => setLocation(`/admin/students/edit/${student.adminStudentId}`)}>
-          <Edit className="w-4 h-4 mr-2" />
-          Edit Profile
-        </Button>
+        <div className="flex items-center gap-2">
+          <StudentReportButton studentId={student.id} />
+          <Button onClick={() => setLocation(`/admin/students/edit/${student.adminStudentId}`)}>
+            <Edit className="w-4 h-4 mr-2" />
+            Edit Profile
+          </Button>
+        </div>
       </div>
 
       <Tabs defaultValue="profile" className="space-y-6">

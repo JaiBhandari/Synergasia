@@ -90,7 +90,7 @@ export default function DeveloperDashboard() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/developer/admins"] });
       queryClient.invalidateQueries({ queryKey: ["/api/developer/stats"] });
-      toast({ title: "Success", description: "Admin deleted successfully" });
+      toast({ title: "Success", description: "Admin archived" });
     },
     onError: (error: any) => {
       toast({
@@ -167,7 +167,7 @@ export default function DeveloperDashboard() {
   };
 
   const handleDeleteAdmin = (adminId: string, adminName: string) => {
-    if (confirm(`Are you sure you want to delete admin "${adminName}"? This will also delete all their counselors and students.`)) {
+    if (confirm(`Archive admin "${adminName}"? Their counselors and students are archived too. You can restore them from Admin Management for 6 months.`)) {
       deleteAdminMutation.mutate(adminId);
     }
   };
@@ -398,7 +398,7 @@ export default function DeveloperDashboard() {
                           onClick={() => handleDeleteAdmin(admin.id, `${admin.firstName} ${admin.lastName}`)}
                         >
                           <Trash2 className="h-4 w-4 mr-2" />
-                          Delete Admin
+                          Archive Admin
                         </DropdownMenuItem>
                       </DropdownMenuContent>
                     </DropdownMenu>

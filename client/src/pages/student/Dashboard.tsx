@@ -75,7 +75,7 @@ export default function StudentDashboard() {
       {/* Quick Stats */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
         <Link href="/student/profile">
-          <Card className="cursor-pointer hover:shadow-elevated transition-all duration-200 section-sky">
+          <Card className="h-full cursor-pointer hover:shadow-elevated transition-all duration-200 section-sky">
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
                 <div>
@@ -94,7 +94,7 @@ export default function StudentDashboard() {
         </Link>
 
         <Link href="/student/tasks?status=pending">
-          <Card className="cursor-pointer hover:shadow-elevated transition-all duration-200 section-peach">
+          <Card className="h-full cursor-pointer hover:shadow-elevated transition-all duration-200 section-peach">
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
                 <div>
@@ -110,7 +110,7 @@ export default function StudentDashboard() {
         </Link>
 
         <Link href="/student/activities">
-          <Card className="cursor-pointer hover:shadow-elevated transition-all duration-200 section-lavender">
+          <Card className="h-full cursor-pointer hover:shadow-elevated transition-all duration-200 section-lavender">
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
                 <div>
@@ -126,7 +126,7 @@ export default function StudentDashboard() {
         </Link>
 
         <Link href="/student/tasks?status=complete">
-          <Card className="cursor-pointer hover:shadow-elevated transition-all duration-200 section-sage">
+          <Card className="h-full cursor-pointer hover:shadow-elevated transition-all duration-200 section-sage">
             <CardContent className="p-6">
               <div className="flex items-center justify-between">
                 <div>
@@ -321,7 +321,7 @@ export default function StudentDashboard() {
       {/* Quick Actions */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <Link href="/student/profile">
-          <Card className="hover:shadow-elevated transition-all duration-200 cursor-pointer section-sky">
+          <Card className="h-full hover:shadow-elevated transition-all duration-200 cursor-pointer section-sky">
             <CardContent className="p-6 text-center">
               <div className="w-14 h-14 mx-auto bg-[hsl(200,45%,80%)] rounded-2xl flex items-center justify-center mb-4">
                 <User className="h-7 w-7 text-[hsl(200,55%,35%)]" />
@@ -333,7 +333,7 @@ export default function StudentDashboard() {
         </Link>
         
         <Link href="/student/universities">
-          <Card className="hover:shadow-elevated transition-all duration-200 cursor-pointer section-lavender">
+          <Card className="h-full hover:shadow-elevated transition-all duration-200 cursor-pointer section-lavender">
             <CardContent className="p-6 text-center">
               <div className="w-14 h-14 mx-auto bg-[hsl(270,30%,82%)] rounded-2xl flex items-center justify-center mb-4">
                 <University className="h-7 w-7 text-[hsl(270,35%,45%)]" />
@@ -345,7 +345,7 @@ export default function StudentDashboard() {
         </Link>
         
         <Link href="/student/planner">
-          <Card className="hover:shadow-elevated transition-all duration-200 cursor-pointer section-sage">
+          <Card className="h-full hover:shadow-elevated transition-all duration-200 cursor-pointer section-sage">
             <CardContent className="p-6 text-center">
               <div className="w-14 h-14 mx-auto bg-[hsl(145,30%,78%)] rounded-2xl flex items-center justify-center mb-4">
                 <Calendar className="h-7 w-7 text-[hsl(145,40%,35%)]" />

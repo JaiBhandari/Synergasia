@@ -4,6 +4,8 @@ import { storage } from "./storage";
 import session from "express-session";
 import connectPg from "connect-pg-simple";
 import "./types";
+import { findManagedUser, tenantOf, isValidPassword, MIN_PASSWORD_LENGTH, counselorCanAccessDocument, isBlockedPublicLogin } from "./security";
+import { ArchiveError } from "./archive";
 import bcrypt from "bcrypt";
 import crypto from "crypto";
 import sgMail from "@sendgrid/mail";
@@ -13,14 +15,6 @@ import { isAuthenticated, setupAuth } from "./replitAuth";
 
 // Helper function to get user info from either Passport.js or session
 async function getUserFromRequest(req: any): Promise<{ id: string; email?: string; role?: string; profileId?: number } | null> {
-  console.log('[AUTH] Getting user from request...');
-  
-  // Check if we already have cached user data in session to avoid DB queries
-  if (req.session?.cachedUser) {
-    console.log('[AUTH] Using cached user data:', req.session.cachedUser.id);
-    return req.session.cachedUser;
-  }
-
   let user: any = null;
   
   // Try Passport.js authentication first (Replit Auth)
@@ -87,10 +81,9 @@ async function getUserFromRequest(req: any): Promise<{ id: string; email?: strin
     profileId
   };
   
-  // Cache the user data in session to avoid future DB queries
-  req.session.cachedUser = userData;
-  console.log('[AUTH] Cached user data in session');
-  
+  // Routes read the role from the session, so keep it in step with the database
+  if (req.session?.user) req.session.user.role = userData.role;
+
   return userData;
 }
 
@@ -109,13 +102,6 @@ const requireAuthCompat = async (req: any, res: any, next: any) => {
   next();
 };
 
-// Helper function to clear cached user data (call on logout/role changes)
-function clearUserCache(req: any) {
-  if (req.session?.cachedUser) {
-    console.log('[AUTH] Clearing cached user data');
-    delete req.session.cachedUser;
-  }
-}
 import {
   insertUserSchema,
   insertStudentSchema,
@@ -134,6 +120,7 @@ import {
   type Counselor,
 } from "@shared/schema";
 import multer from "multer";
+import * as googleCalendar from "./googleCalendar";
 import path from "path";
 import fs from "fs";
 
@@ -190,7 +177,7 @@ export async function sendPushNotification(userId: string, title: string, messag
 
 // Helper function to generate 6-digit verification code
 function generateVerificationCode(): string {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
 // Per-account failed attempt tracking for reset code verification
@@ -848,21 +835,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Email and password required" });
       }
 
+      if (isBlockedPublicLogin(String(email), String(password))) {
+        console.warn("[AUTH] Refused a published test password on a production server");
+        return res.status(401).json({ message: "Invalid credentials" });
+      }
+
       const user = await storage.getUserByEmail(email);
       if (!user || !user.password) {
-        console.log(`[DEBUG] Login failed for ${email}: user not found or no password`);
         return res.status(401).json({ message: "Invalid credentials" });
       }
 
-      console.log(`[DEBUG] Login attempt for ${email}, role: ${user.role}, hasPassword: ${!!user.password}, passwordLength: ${user.password?.length}`);
-      
-      const isValidPassword = await bcrypt.compare(password, user.password);
-      if (!isValidPassword) {
-        console.log(`[DEBUG] Login failed for ${email}: invalid password`);
+      const passwordMatches = await bcrypt.compare(password, user.password);
+      if (!passwordMatches) {
         return res.status(401).json({ message: "Invalid credentials" });
       }
-
-      console.log(`[DEBUG] Login successful for ${email}`);
 
       // Set user session manually
       req.session.user = {
@@ -885,7 +871,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Logout route
   app.get('/api/logout', (req, res) => {
-    clearUserCache(req); // Clear cached user data before destroying session
     req.session.destroy((err) => {
       if (err) {
         console.error("Logout error:", err);
@@ -946,14 +931,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
   // Student self-access route
   app.get('/api/me/student', requireAuth, async (req: any, res) => {
     try {
-      console.log("=== /api/me/student endpoint hit ===");
-      console.log("Session:", req.session);
-      console.log("User:", req.session?.user);
-      
       const userId = req.session.user.id;
       const userRole = req.session.user.role;
-      
-      console.log("User ID:", userId, "Role:", userRole);
       
       if (userRole !== 'student') {
         console.log("User is not a student, rejecting");
@@ -961,7 +940,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const student = await storage.getStudentByUserId(userId);
-      console.log("Student found:", student);
       
       if (!student) {
         console.log("No student profile found for user ID:", userId);
@@ -1029,16 +1007,22 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { email, firstName, lastName, role, password, counselorId } = req.body;
       const currentAdminId = req.session.user.id;
-      
-      console.log("Creating user with email:", email);
-      console.log("Email normalized:", email.toLowerCase().trim());
+
+      // Admins can only create counselors and students
+      if (role !== 'counselor' && role !== 'student') {
+        return res.status(400).json({ message: "Role must be counselor or student" });
+      }
+      if (typeof email !== 'string' || !email.trim()) {
+        return res.status(400).json({ message: "Email is required" });
+      }
+      if (!isValidPassword(password)) {
+        return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      }
       
       // Check if email already exists
       const existingUser = await storage.getUserByEmail(email);
-      console.log("Existing user found:", !!existingUser);
       
       if (existingUser) {
-        console.log("Email already exists, returning 400");
         return res.status(400).json({ message: "Email already exists" });
       }
       
@@ -1046,7 +1030,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const userId = crypto.randomUUID();
       
       // Assign adminId for students and counselors to ensure multi-tenancy
-      const adminId = (role === 'student' || role === 'counselor') ? currentAdminId : null;
+      const adminId = currentAdminId;
       
       const user = await storage.upsertUser({
         id: userId,
@@ -1101,9 +1085,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const userId = req.session.user.id;
       const userRole = req.session.user.role;
       
-      // Users can only update their own password unless they're admin
-      if (userRole !== 'admin' && id !== userId) {
+      // Users can change their own password; admins also their own counselors' and students'
+      if (!(await findManagedUser(req.session.user, id))) {
         return res.status(403).json({ message: "Unauthorized" });
+      }
+      if (!isValidPassword(password)) {
+        return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
       }
       
       const hashedPassword = await bcrypt.hash(password, 10);
@@ -1177,6 +1164,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Student not found" });
       }
       
+      if (!isValidPassword(password)) {
+        return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      }
+
       // Hash and update the password
       const hashedPassword = await bcrypt.hash(password, 10);
       await storage.updateUserPassword(student.userId, hashedPassword);
@@ -1202,6 +1193,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Counselor not found" });
       }
       
+      if (!isValidPassword(password)) {
+        return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      }
+
       // Hash and update the password
       const hashedPassword = await bcrypt.hash(password, 10);
       await storage.updateUserPassword(counselor.userId, hashedPassword);
@@ -1221,17 +1216,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const userId = req.session.user.id;
       const userRole = req.session.user.role;
       
-      // Users can only update their own information unless they're admin
-      if (userRole !== 'admin' && id !== userId) {
+      // Users can edit themselves; admins also their own counselors and students
+      if (!(await findManagedUser(req.session.user, id))) {
         return res.status(403).json({ message: "Unauthorized" });
       }
-      
-      // Get the current user to preserve other fields like email
-      const currentUser = await storage.getUser(id);
-      if (!currentUser) {
-        return res.status(404).json({ message: "User not found" });
-      }
-      
+
       // Prepare update data - only update provided fields
       const updateData: any = { id };
       if (firstName !== undefined) updateData.firstName = firstName;
@@ -1337,6 +1326,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.post('/api/auth/reset-password', async (req, res) => {
     try {
       const { token, password } = req.body;
+      // Only the long token issued after code verification is accepted here. The 6-digit code
+      // is stored in the same column and must not work as a token.
+      if (typeof token !== 'string' || !/^[0-9a-f]{64}$/.test(token)) {
+        return res.status(400).json({ message: "Invalid or expired reset token" });
+      }
+      if (!isValidPassword(password)) {
+        return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      }
       const user = await storage.getUserByResetToken(token);
       
       if (!user) {
@@ -1357,20 +1354,34 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
 
   // User update endpoint
-  app.patch('/api/users/:id', requireAuth, requireRole(['admin']), async (req, res) => {
+  app.patch('/api/users/:id', requireAuth, requireRole(['admin']), async (req: any, res) => {
     try {
       const { id } = req.params;
-      const data = insertUserSchema.partial().parse(req.body);
-      
+      if (!(await findManagedUser(req.session.user, id))) {
+        return res.status(403).json({ message: "Unauthorized" });
+      }
+
+      // Contact details only: role, tenant and password can't be changed here
+      const data = insertUserSchema
+        .pick({ firstName: true, lastName: true, email: true, phoneNumber: true })
+        .partial()
+        .parse(req.body);
+
       // Filter out undefined/null values
       const filteredData = Object.fromEntries(
         Object.entries(data).filter(([_, value]) => value !== undefined && value !== null)
       );
-      
+
       if (Object.keys(filteredData).length === 0) {
         return res.status(400).json({ message: "No valid fields to update" });
       }
-      
+      if (data.email) {
+        const owner = await storage.getUserByEmail(data.email);
+        if (owner && owner.id !== id) {
+          return res.status(400).json({ message: "Email already exists" });
+        }
+      }
+
       const user = await storage.upsertUser({ id, ...filteredData });
       res.json(user);
     } catch (error) {
@@ -1461,6 +1472,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("Error restoring student:", error);
       
+      if (error instanceof ArchiveError) {
+        return res.status(error.status).json({ message: error.message });
+      }
       // Handle specific error messages from storage layer
       if (error.message.includes("not found")) {
         return res.status(404).json({ message: error.message });
@@ -1715,6 +1729,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Student not found" });
       }
       
+      if (!isValidPassword(password)) {
+        return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      }
+
       // Hash and update the password
       const hashedPassword = await bcrypt.hash(password, 10);
       await storage.updateUserPassword(student.userId, hashedPassword);
@@ -1723,17 +1741,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error) {
       console.error("Error updating student password:", error);
       res.status(500).json({ message: "Failed to update student password" });
-    }
-  });
-
-  app.post('/api/students', requireAuth, requireRole(['admin']), async (req: any, res) => {
-    try {
-      const data = insertStudentSchema.parse(req.body);
-      const student = await storage.createStudent(data);
-      res.json(student);
-    } catch (error) {
-      console.error("Error creating student:", error);
-      res.status(500).json({ message: "Failed to create student" });
     }
   });
 
@@ -1758,7 +1765,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ message: "Student not found" });
       }
       
-      const data = insertStudentSchema.partial().parse(req.body);
+      // userId and adminId are fixed; a new counselor must be one of this admin's
+      const data = insertStudentSchema.pick({ counselorId: true, profileStatus: true }).partial().parse(req.body);
+      if (data.counselorId != null && (await storage.getCounselor(data.counselorId) as any)?.adminId !== adminId) {
+        return res.status(400).json({ message: "Invalid counselor selected" });
+      }
       const updatedStudent = await storage.updateStudent(student.id, data);
       res.json(updatedStudent);
     } catch (error) {
@@ -1811,6 +1822,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       
+      if (counselorId !== undefined && counselorId !== null) {
+        const newCounselor: any = await storage.getCounselor(parseInt(counselorId));
+        if (!newCounselor || newCounselor.adminId !== adminId) {
+          return res.status(400).json({ message: "Invalid counselor selected" });
+        }
+      }
+      if (email && student) {
+        const owner = await storage.getUserByEmail(email);
+        if (owner && owner.id !== student.userId) {
+          return res.status(400).json({ message: "Email already exists" });
+        }
+      }
+
       // Update user fields if provided
       if (name || email || phoneNumber !== undefined) {
         const userUpdates: any = {};
@@ -1961,6 +1985,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
     } catch (error: any) {
       console.error("Error restoring counselor:", error);
       
+      if (error instanceof ArchiveError) {
+        return res.status(error.status).json({ message: error.message });
+      }
       // Handle specific error messages from storage layer
       if (error.message.includes("not found")) {
         return res.status(404).json({ message: error.message });
@@ -2060,21 +2087,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/counselors', requireAuth, requireRole(['admin']), async (req: any, res) => {
-    try {
-      const data = insertCounselorSchema.parse(req.body);
-      const counselor = await storage.createCounselor(data);
-      res.json(counselor);
-    } catch (error) {
-      console.error("Error creating counselor:", error);
-      res.status(500).json({ message: "Failed to create counselor" });
-    }
-  });
-
   app.put('/api/counselors/:id', requireAuth, requireRole(['admin']), async (req: any, res) => {
     try {
       const { id } = req.params;
-      const data = insertCounselorSchema.partial().parse(req.body);
+      const data = insertCounselorSchema.pick({ contactEmail: true, specialization: true, bio: true }).partial().parse(req.body);
       const userId = req.session.user.id;
       
       console.log("Updating counselor with adminCounselorId:", id);
@@ -2104,7 +2120,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.patch('/api/counselors/:id', requireAuth, requireRole(['admin']), async (req: any, res) => {
     try {
       const { id } = req.params;
-      const data = insertCounselorSchema.partial().parse(req.body);
+      const data = insertCounselorSchema.pick({ contactEmail: true, specialization: true, bio: true }).partial().parse(req.body);
       const userId = req.session.user.id;
       
       console.log("Updating counselor fields with adminCounselorId:", id);
@@ -2216,7 +2232,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Profile fields routes - now admin-scoped
-  app.get('/api/profile-fields', requireAuth, async (req: any, res) => {
+  app.get('/api/profile-fields', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
       const { category } = req.query;
       const userId = req.session.user.id;
@@ -2282,6 +2298,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         });
       }
       
+      const ownCategories = await storage.getProfileFieldCategories(adminId);
+      if (!ownCategories.some(category => category.id === data.categoryId)) {
+        return res.status(400).json({ message: "Invalid category" });
+      }
+
       // Add adminId to the profile field
       const field = await storage.createProfileField({ ...data, adminId });
       res.json(field);
@@ -2291,10 +2312,21 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.put('/api/profile-fields/:id', requireAuth, requireRole(['admin']), async (req, res) => {
+  app.put('/api/profile-fields/:id', requireAuth, requireRole(['admin']), async (req: any, res) => {
     try {
       const { id } = req.params;
-      const data = insertProfileFieldSchema.partial().parse(req.body);
+      const adminId = req.session.user.id;
+      const { adminId: _ignored, ...data } = insertProfileFieldSchema.partial().parse(req.body);
+      const existing = await storage.getProfileFieldById(parseInt(id));
+      if (!existing || existing.adminId !== adminId) {
+        return res.status(404).json({ message: "Profile field not found" });
+      }
+      if (data.categoryId !== undefined) {
+        const ownCategories = await storage.getProfileFieldCategories(adminId);
+        if (!ownCategories.some(category => category.id === data.categoryId)) {
+          return res.status(400).json({ message: "Invalid category" });
+        }
+      }
       const field = await storage.updateProfileField(parseInt(id), data);
       res.json(field);
     } catch (error) {
@@ -2307,6 +2339,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       const deletedBy = req.session.user.id;
+      const existing = await storage.getProfileFieldById(parseInt(id));
+      if (!existing || existing.adminId !== deletedBy) {
+        return res.status(404).json({ message: "Profile field not found" });
+      }
       await storage.deleteProfileField(parseInt(id), deletedBy);
       res.json({ message: "Profile field archived successfully" });
     } catch (error: any) {
@@ -2578,6 +2614,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       // Validate required fields — reject empty values for required profile fields
       const targetField = await storage.getProfileFieldById(fieldId);
+      const owner: any = await storage.getStudent(studentId);
+      if (!targetField || targetField.adminId !== owner?.adminId) {
+        return res.status(403).json({ message: "Unauthorized: Unknown profile field" });
+      }
       if (targetField?.isRequired && (!value || !String(value).trim())) {
         return res.status(400).json({ message: `${targetField.fieldLabel || targetField.fieldName} is required` });
       }
@@ -2632,6 +2672,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         existingProfile = await storage.getStudentProfile(studentId);
       }
 
+      const owner: any = await storage.getStudent(studentId);
+
       // Validate all fields before persisting anything (fail-fast before write)
       for (const { fieldId, value } of fields) {
         if (userRole === 'student') {
@@ -2641,6 +2683,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
           }
         }
         const targetField = await storage.getProfileFieldById(fieldId);
+        if (!targetField || targetField.adminId !== owner?.adminId) {
+          return res.status(403).json({ message: "Unauthorized: Unknown profile field" });
+        }
         if (targetField?.isRequired && (!value || !String(value).trim())) {
           return res.status(400).json({ message: `${targetField.fieldLabel || targetField.fieldName} is required` });
         }
@@ -2675,7 +2720,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // University routes - now admin-scoped
-  app.get('/api/universities', requireAuth, async (req: any, res) => {
+  app.get('/api/universities', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
       const userId = req.session.user.id;
       const userRole = req.session.user.role;
@@ -2700,7 +2745,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       
-      const universities = await storage.getUniversities(adminId);
+      // Never fall back to listing every tenant's universities
+      const universities = adminId ? await storage.getUniversities(adminId) : [];
       res.json(universities);
     } catch (error) {
       console.error("Error fetching universities:", error);
@@ -2709,7 +2755,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Get single university by ID
-  app.get('/api/universities/:id', requireAuth, async (req: any, res) => {
+  app.get('/api/universities/:id', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
       const { id } = req.params;
       const university = await storage.getUniversity(parseInt(id));
@@ -2793,7 +2839,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
   app.put('/api/universities/:id', requireAuth, requireRole(['admin', 'counselor']), async (req, res) => {
     try {
       const { id } = req.params;
-      const data = insertUniversitySchema.partial().parse(req.body);
+      const { adminId: _ignored, ...data } = insertUniversitySchema.partial().parse(req.body);
+      const existing = await storage.getUniversity(parseInt(id));
+      if (!existing || existing.adminId !== (await tenantOf((req as any).session.user))) {
+        return res.status(404).json({ message: "University not found" });
+      }
       const university = await storage.updateUniversity(parseInt(id), data);
       
       // If counselor updated this university, notify admin
@@ -2832,6 +2882,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
       // Get university details before deletion for notification
       const university = await storage.getUniversity(parseInt(id));
       
+      if (!university || university.adminId !== (await tenantOf(req.session.user))) {
+        return res.status(404).json({ message: "University not found" });
+      }
+
       await storage.deleteUniversity(parseInt(id));
       
       // If counselor deleted this university, notify admin
@@ -2955,6 +3009,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const validCategories = ['reach', 'target', 'safety'];
       const finalCategory = validCategories.includes(category) ? category : 'target';
       
+      const owner: any = await storage.getStudent(studentId);
+      const university = await storage.getUniversity(Number(universityId));
+      if (!university || university.adminId !== owner?.adminId) {
+        return res.status(404).json({ message: "University not found" });
+      }
+
       await storage.addStudentUniversity(studentId, universityId, finalCategory as "reach" | "target" | "safety");
       res.json({ message: "University added successfully" });
     } catch (error: any) {
@@ -3074,7 +3134,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Task routes - now admin-scoped
-  app.get('/api/tasks', requireAuth, async (req: any, res) => {
+  app.get('/api/tasks', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
       const { studentId, counselorId } = req.query;
       const limit = Math.min(parseInt(req.query.limit as string) || 1000, 1000); // Increased default limit to 1000 with max cap
@@ -3172,7 +3232,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Unauthorized: Student is not assigned to you" });
       }
       
-      const task = await storage.createTask({ ...data, adminId: adminId!, counselorId });
+      if (userRole === 'admin' && data.counselorId != null && (await storage.getCounselor(data.counselorId) as any)?.adminId !== adminId) {
+        return res.status(400).json({ message: "Invalid counselor selected" });
+      }
+
+      const task = await storage.createTask({ ...data, adminId: adminId!, counselorId: userRole === 'admin' ? data.counselorId : counselorId });
       
       // Respond immediately with the task
       res.json(task);
@@ -3248,7 +3312,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const userId = (req as any).session.user.id;
       const userRole = (req as any).session.user.role;
-      const data = insertTaskSchema.partial().parse(req.body);
+      const { adminId: _ignored, ...data } = insertTaskSchema.partial().parse(req.body);
 
       // Determine caller's adminId for tenant-scoped lookup
       let callerAdminId: string | null = null;
@@ -3278,6 +3342,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       
+      // A task can only be moved to a student, or counselor, the caller already manages
+      if (data.studentId !== undefined && data.studentId !== existingTask.studentId) {
+        const newStudent: any = await storage.getStudent(data.studentId);
+        if (newStudent?.adminId !== callerAdminId || (userRole === 'counselor' && newStudent.counselorId !== callerCounselor?.id)) {
+          return res.status(403).json({ message: "Unauthorized: Student is not yours to assign" });
+        }
+      }
+      if (data.counselorId != null && data.counselorId !== existingTask.counselorId &&
+          (await storage.getCounselor(data.counselorId) as any)?.adminId !== callerAdminId) {
+        return res.status(400).json({ message: "Invalid counselor selected" });
+      }
+
       const task = await storage.updateTask(parseInt(id), data);
       
       // Handle planner event updates when due date changes
@@ -3472,20 +3548,24 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(404).json({ message: "Task not found or not assigned to you" });
         }
       } else if (userRole === 'counselor' || userRole === 'admin') {
-        // For counselors/admins, get user's adminId to check if task belongs to their students
-        const user = await storage.getUser(userId);
-        const adminId = userRole === 'admin' ? user?.adminId : (await storage.getCounselorByUserId(userId))?.adminId;
-        
+        // The task must belong to the caller's tenant, and for counselors to an assigned student
+        const adminId = await tenantOf({ id: userId, role: userRole });
         if (!adminId) {
           return res.status(403).json({ message: "Access denied" });
         }
 
-        // Get all tasks for this admin and verify the target task exists
-        const allTasks = await storage.getTasks(undefined, undefined, adminId);
+        const allTasks = await storage.getTasks(undefined, undefined, adminId, 100000);
         const targetTask = allTasks.find(t => t.id === parseInt(id));
-        
+
         if (!targetTask) {
           return res.status(404).json({ message: "Task not found" });
+        }
+        if (userRole === 'counselor') {
+          const counselor = await storage.getCounselorByUserId(userId);
+          const taskStudent = await storage.getStudent(targetTask.studentId);
+          if (!counselor || taskStudent?.counselorId !== counselor.id) {
+            return res.status(403).json({ message: "Access denied" });
+          }
         }
       }
 
@@ -3551,6 +3631,115 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Everything needed to build a downloadable student profile report, in one request.
+  // :id is the internal student id. Access rules match the per-section routes above.
+  app.get('/api/students/:id/report-data', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
+    try {
+      const userId = req.session.user.id;
+      const userRole = req.session.user.role;
+
+      const student: any = await storage.getStudent(parseInt(req.params.id));
+      if (!student) {
+        return res.status(404).json({ message: "Student not found" });
+      }
+
+      if (userRole === 'student') {
+        const self = await storage.getStudentByUserId(userId);
+        if (!self || self.id !== student.id) {
+          return res.status(403).json({ message: "Unauthorized" });
+        }
+      } else if (userRole === 'admin') {
+        if (student.adminId !== userId) {
+          return res.status(403).json({ message: "Unauthorized: Student does not belong to your tenant" });
+        }
+      } else {
+        const counselor = await storage.getCounselorByUserId(userId);
+        if (!counselor || student.adminId !== counselor.adminId || student.counselorId !== counselor.id) {
+          return res.status(403).json({ message: "Unauthorized: Student is not assigned to you" });
+        }
+      }
+
+      const [categories, fields, profile, activities, universities, tasks, documents] = await Promise.all([
+        storage.getProfileFieldCategories(student.adminId),
+        storage.getProfileFields(undefined, student.adminId),
+        storage.getStudentProfile(student.id),
+        storage.getActivities(student.id),
+        storage.getStudentUniversities(student.id),
+        storage.getTasks(student.id, undefined, undefined, 500),
+        // Counselors only see documents the student has shared
+        storage.getDocuments(student.id, undefined, userRole === 'counselor'),
+      ]);
+
+      const valueByField = new Map(profile.map((p: any) => [p.fieldId, p]));
+      const profileSections = categories.map((category) => ({
+        id: category.id,
+        name: category.name,
+        value: category.value,
+        fields: fields
+          .filter((f) => f.categoryId === category.id)
+          .map((f) => ({
+            id: f.id,
+            label: f.fieldLabel || f.fieldName,
+            type: f.fieldType,
+            value: (valueByField.get(f.id) as any)?.value ?? null,
+            isConfirmed: (valueByField.get(f.id) as any)?.isConfirmed ?? false,
+          })),
+      }));
+
+      // Feedback rows carry the counselor's user record still encrypted, so resolve names separately
+      const counselorNames = new Map<number, string>();
+      const counselorName = async (id: number) => {
+        if (!counselorNames.has(id)) {
+          const c: any = await storage.getCounselor(id);
+          counselorNames.set(id, c?.user ? `${c.user.firstName || ""} ${c.user.lastName || ""}`.trim() : "Counselor");
+        }
+        return counselorNames.get(id)!;
+      };
+      const activitiesWithFeedback = await Promise.all(activities.map(async (activity) => {
+        const feedback = await storage.getActivityFeedback(activity.id);
+        return {
+          ...activity,
+          feedback: await Promise.all(feedback.map(async (f: any) => ({
+            feedback: f.feedback,
+            createdAt: f.createdAt,
+            counselorName: await counselorName(f.counselorId),
+          }))),
+        };
+      }));
+
+      res.json({
+        generatedAt: new Date().toISOString(),
+        student: {
+          id: student.id,
+          adminStudentId: student.adminStudentId,
+          firstName: student.user?.firstName ?? null,
+          lastName: student.user?.lastName ?? null,
+          email: student.user?.email ?? null,
+          profileStatus: student.profileStatus,
+          createdAt: student.createdAt,
+          lastActivity: student.lastActivity,
+          counselorName: student.counselor?.user
+            ? `${student.counselor.user.firstName || ""} ${student.counselor.user.lastName || ""}`.trim()
+            : null,
+        },
+        profileSections,
+        activities: activitiesWithFeedback,
+        universities: universities
+          .filter((u: any) => u.university)
+          .map((u: any) => ({ category: u.category, addedAt: u.addedAt, ...u.university })),
+        tasks: tasks.map((t) => ({
+          id: t.id, title: t.title, description: t.description, status: t.status, dueDate: t.dueDate, completedAt: t.completedAt,
+        })),
+        documents: documents.map((d: any) => ({
+          id: d.id, title: d.title, documentType: d.documentType, fileName: d.fileName, uploadedBy: d.uploadedBy, createdAt: d.createdAt,
+        })),
+      });
+    } catch (error) {
+      console.error("Error building student report data:", error);
+      res.status(500).json({ message: "Failed to build student report" });
+    }
+  });
+
 
 
   // Planner routes
@@ -3608,7 +3797,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         }
       }
       
-      const data = insertPlannerEventSchema.partial().parse(req.body);
+      const { userId: _ignored, ...data } = insertPlannerEventSchema.partial().parse(req.body);
       const updatedEvent = await storage.updatePlannerEvent(parseInt(id), data);
       res.json(updatedEvent);
     } catch (error) {
@@ -3657,6 +3846,127 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Student planner management for admins and counselors
+  // Google Calendar integration
+  app.get('/api/google-calendar/status', requireAuth, async (req: any, res) => {
+    try {
+      res.json(await googleCalendar.getStatus(req.session.user.id));
+    } catch (error) {
+      console.error("Error fetching Google Calendar status:", error);
+      res.status(500).json({ message: "Failed to fetch Google Calendar status" });
+    }
+  });
+
+  app.get('/api/google-calendar/connect', requireAuth, (req: any, res) => {
+    if (!googleCalendar.isGoogleCalendarConfigured()) {
+      return res.status(503).json({ message: "Google Calendar is not configured on this server" });
+    }
+    const requested = typeof req.query.returnTo === 'string' ? req.query.returnTo : '/';
+    // Only allow same-site relative paths to avoid an open redirect
+    const returnTo = requested.startsWith('/') && !requested.startsWith('//') ? requested : '/';
+    const timeZone = typeof req.query.tz === 'string' && /^[A-Za-z0-9_+\-\/]{1,64}$/.test(req.query.tz) ? req.query.tz : undefined;
+    const state = googleCalendar.createOAuthState();
+    req.session.googleOAuth = { state, returnTo, timeZone };
+    req.session.save(() => res.redirect(googleCalendar.getAuthUrl(googleCalendar.getRedirectUri(req), state)));
+  });
+
+  app.get('/api/google-calendar/callback', requireAuth, async (req: any, res) => {
+    const pending = req.session.googleOAuth;
+    delete req.session.googleOAuth;
+    const back = (result: string) => {
+      const returnTo = pending?.returnTo || '/';
+      res.redirect(`${returnTo}${returnTo.includes('?') ? '&' : '?'}googleCalendar=${result}`);
+    };
+
+    if (!pending || typeof req.query.state !== 'string' || req.query.state !== pending.state) {
+      return back('error');
+    }
+    if (req.query.error || typeof req.query.code !== 'string') {
+      return back(req.query.error === 'access_denied' ? 'cancelled' : 'error');
+    }
+    try {
+      await googleCalendar.completeConnection(req.query.code, googleCalendar.getRedirectUri(req), req.session.user.id, pending.timeZone);
+      back('connected');
+    } catch (error) {
+      console.error("Error connecting Google Calendar:", error);
+      back('error');
+    }
+  });
+
+  app.post('/api/google-calendar/disconnect', requireAuth, async (req: any, res) => {
+    try {
+      await googleCalendar.disconnect(req.session.user.id);
+      res.json({ message: "Google Calendar disconnected" });
+    } catch (error) {
+      console.error("Error disconnecting Google Calendar:", error);
+      res.status(500).json({ message: "Failed to disconnect Google Calendar" });
+    }
+  });
+
+  app.post('/api/google-calendar/resync', requireAuth, async (req: any, res) => {
+    try {
+      const count = await googleCalendar.backfillUserEvents(req.session.user.id);
+      res.json({ message: "Sync started", count });
+    } catch (error) {
+      console.error("Error resyncing Google Calendar:", error);
+      res.status(500).json({ message: "Failed to sync Google Calendar" });
+    }
+  });
+
+  app.get('/api/google-calendar/events', requireAuth, async (req: any, res) => {
+    try {
+      const timeMin = new Date(String(req.query.timeMin));
+      const timeMax = new Date(String(req.query.timeMax));
+      if (isNaN(timeMin.getTime()) || isNaN(timeMax.getTime()) || timeMax <= timeMin) {
+        return res.status(400).json({ message: "Invalid time range" });
+      }
+      if (timeMax.getTime() - timeMin.getTime() > 400 * 24 * 60 * 60 * 1000) {
+        return res.status(400).json({ message: "Time range too large" });
+      }
+      res.json(await googleCalendar.listGoogleEvents(req.session.user.id, timeMin, timeMax));
+    } catch (error) {
+      console.error("Error fetching Google Calendar events:", (error as any)?.message);
+      res.status(502).json({ message: "Failed to fetch Google Calendar events" });
+    }
+  });
+
+  // Whether a student's planner is syncing to their Google Calendar (for counselors/admins)
+  app.get('/api/students/:studentId/google-calendar', requireAuth, requireRole(['admin', 'counselor']), async (req: any, res) => {
+    try {
+      const { studentId } = req.params;
+      const userId = req.session.user.id;
+      const userRole = req.session.user.role;
+      if (!studentId || isNaN(parseInt(studentId))) {
+        return res.status(400).json({ message: "Invalid student ID" });
+      }
+
+      let adminId: string | null = null;
+      let counselor: any = null;
+      if (userRole === 'admin') {
+        adminId = userId;
+      } else {
+        counselor = await storage.getCounselorByUserId(userId);
+        adminId = counselor?.adminId ?? null;
+      }
+      if (!adminId) {
+        return res.status(403).json({ message: "Unauthorized: Unable to determine admin context" });
+      }
+
+      const student = await storage.getStudentByAdminStudentId(parseInt(studentId), adminId);
+      if (!student) {
+        return res.status(404).json({ message: "Student not found" });
+      }
+      if (userRole === 'counselor' && (!counselor || Number(student.counselorId) !== Number(counselor.id))) {
+        return res.status(403).json({ message: "Unauthorized: You can only access students assigned to you" });
+      }
+
+      const status = await googleCalendar.getStatus(student.userId);
+      res.json({ configured: status.configured, connected: status.connected });
+    } catch (error) {
+      console.error("Error fetching student Google Calendar status:", error);
+      res.status(500).json({ message: "Failed to fetch Google Calendar status" });
+    }
+  });
+
   app.get('/api/students/:studentId/planner', requireAuth, requireRole(['admin', 'counselor']), async (req: any, res) => {
     try {
       const { studentId } = req.params;
@@ -3924,29 +4234,20 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/activities', requireAuth, async (req: any, res) => {
+  app.post('/api/activities', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
-      console.log("=== Activity creation endpoint hit ===");
-      console.log("Session:", req.session);
-      console.log("User from session:", req.session?.user);
-      
       const userId = req.session.user.id;
       const userRole = req.session.user.role;
-      
-      console.log("Activity creation request:", { userId, userRole, body: req.body });
       
       // For students, auto-assign their studentId
       let requestData = { ...req.body };
       if (userRole === 'student') {
         const student = await storage.getStudentByUserId(userId);
-        console.log("Found student:", student);
         if (!student) {
           return res.status(403).json({ message: "Student not found" });
         }
         requestData.studentId = student.id;
       }
-      
-      console.log("Request data before validation:", requestData);
       
       // Ensure studentId is present for validation
       if (!requestData.studentId) {
@@ -3954,7 +4255,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       }
       
       const data = insertActivitySchema.parse(requestData);
-      console.log("Parsed data:", data);
 
       // For admin/counselor, verify target student belongs to their tenant
       if (userRole === 'admin' || userRole === 'counselor') {
@@ -3993,13 +4293,14 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.put('/api/activities/:id', requireAuth, async (req: any, res) => {
+  app.put('/api/activities/:id', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
       const { id } = req.params;
       const userId = req.session.user.id;
       const userRole = req.session.user.role;
       
-      const data = insertActivitySchema.partial().parse(req.body);
+      // An activity can't be moved to another student
+      const { studentId: _ignored, ...data } = insertActivitySchema.partial().parse(req.body);
 
       // Load the activity to verify ownership/tenant
       const existingActivity = await storage.getActivity(parseInt(id));
@@ -4059,7 +4360,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete('/api/activities/:id', requireAuth, async (req: any, res) => {
+  app.delete('/api/activities/:id', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
       const { id } = req.params;
       const userId = req.session.user.id;
@@ -4216,7 +4517,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
 
   // Document routes
-  app.get('/api/documents/:studentId', requireAuth, async (req: any, res) => {
+  app.get('/api/documents/:studentId', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     console.log(`🚀 [ROUTE] GET /api/documents/${req.params.studentId} - Starting request`);
     const routeStartTime = Date.now();
     try {
@@ -4267,7 +4568,11 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post('/api/documents/upload', requireAuth, upload.single('file'), async (req: any, res) => {
+  app.post('/api/documents/upload', requireAuth, requireRole(['admin', 'counselor', 'student']), upload.single('file'), async (req: any, res) => {
+    // Don't keep a file that was rejected
+    res.on('finish', () => {
+      if (res.statusCode >= 400 && req.file) fs.rm(req.file.path, { force: true }, () => {});
+    });
     try {
       const { title, description, documentType, studentId, isPublic } = req.body;
       const userId = req.session.user.id;
@@ -4341,7 +4646,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get('/api/documents/download/:id', requireAuth, async (req: any, res) => {
+  app.get('/api/documents/download/:id', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
       const { id } = req.params;
       const userId = req.session.user.id;
@@ -4364,7 +4669,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
           return res.status(403).json({ message: "Access denied" });
         }
         const student = await storage.getStudent(document.studentId);
-        if (!student || Number(student.counselorId) !== Number(counselor.id)) {
+        if (!student || Number(student.counselorId) !== Number(counselor.id) || !counselorCanAccessDocument(document, counselor.id)) {
           return res.status(403).json({ message: "Access denied" });
         }
       } else if (userRole === 'admin') {
@@ -4385,7 +4690,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.put('/api/documents/:id', requireAuth, async (req: any, res) => {
+  app.put('/api/documents/:id', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
       const { id } = req.params;
       const { title, description, documentType, isPublic } = req.body;
@@ -4416,8 +4721,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!isOwnerOfDocument && !isAssignedStudent) {
           return res.status(403).json({ message: "Access denied" });
         }
-        // Even if the counselor owns the document, the student must still belong to them
-        if (!isAssignedStudent) {
+        // Even if the counselor owns the document, the student must still belong to them,
+        // and a document the student hasn't shared is off limits
+        if (!isAssignedStudent || !counselorCanAccessDocument(document, counselor.id)) {
           return res.status(403).json({ message: "Access denied" });
         }
       } else if (userRole === 'admin') {
@@ -4441,7 +4747,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete('/api/documents/:id', requireAuth, async (req: any, res) => {
+  app.delete('/api/documents/:id', requireAuth, requireRole(['admin', 'counselor', 'student']), async (req: any, res) => {
     try {
       const { id } = req.params;
       const userId = req.session.user.id;
@@ -4467,7 +4773,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
         // Counselor may delete only if the student is assigned to them (tenant scope).
         // Additionally, for counselor-uploaded documents, they must be the uploader (counselorId matches).
         const isAssignedStudent = student && Number(student.counselorId) === Number(counselor.id);
-        if (!isAssignedStudent) {
+        if (!isAssignedStudent || !counselorCanAccessDocument(document, counselor.id)) {
           return res.status(403).json({ message: "Access denied" });
         }
         if (document.uploadedBy === 'counselor' && Number(document.counselorId) !== Number(counselor.id)) {
@@ -4544,15 +4850,23 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { email } = parseResult.data;
 
       // Only developers can restore admin accounts
-      const restoredAdmin = await storage.restoreAdmin(adminId, email);
-      
-      res.json({ 
-        message: "Admin restored successfully with original information", 
-        admin: restoredAdmin 
+      const { admin, restored, skipped } = await storage.restoreAdmin(adminId, email);
+
+      const skippedNote = skipped
+        ? ` ${skipped} account(s) stayed archived because their email is now used by another account.`
+        : "";
+      res.json({
+        message: `Admin restored, along with ${restored} counselor and student account(s).${skippedNote}`,
+        admin,
+        restored,
+        skipped
       });
     } catch (error: any) {
       console.error("Error restoring admin:", error);
       
+      if (error instanceof ArchiveError) {
+        return res.status(error.status).json({ message: error.message });
+      }
       // Handle specific error messages from storage layer
       if (error.message.includes("not found")) {
         return res.status(404).json({ message: error.message });
@@ -4602,6 +4916,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(400).json({ message: "Email already exists" });
       }
 
+      if (!isValidPassword(password)) {
+        return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+      }
+
       const hashedPassword = await bcrypt.hash(password, 10);
       const adminUser = await storage.upsertUser({
         id: crypto.randomUUID(),
@@ -4626,7 +4944,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const { id } = req.params;
       const { email, firstName, lastName, password } = req.body;
       
-      console.log(`[DEBUG] Admin update request for ID ${id}:`, { email, firstName, lastName, passwordProvided: !!password, passwordLength: password?.length });
       
       // Validation
       if (!email || !firstName || !lastName) {
@@ -4635,12 +4952,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
       
       const updateData: any = { email, firstName, lastName };
       if (password && password.trim() !== '') {
+        if (!isValidPassword(password)) {
+          return res.status(400).json({ message: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+        }
         updateData.password = password;
-        console.log(`[DEBUG] Password will be updated for admin ${id}`);
-      } else {
-        console.log(`[DEBUG] Password will NOT be updated for admin ${id} (empty or not provided)`);
       }
-      
+      const owner = await storage.getUserByEmail(email);
+      if (owner && owner.id !== id) {
+        return res.status(400).json({ message: "Email already exists" });
+      }
+
       await storage.updateAdmin(id, updateData);
       res.json({ message: 'Admin updated successfully' });
     } catch (error) {
@@ -4653,12 +4974,15 @@ export async function registerRoutes(app: Express): Promise<Server> {
     try {
       const { id } = req.params;
       
-      // Soft delete the admin and all their related data
-      await storage.deleteUser(id);
-      
-      res.json({ message: "Admin deleted successfully" });
+      // Archive the admin and all their counselors and students
+      await storage.deleteUser(id, req.session.user.id);
+
+      res.json({ message: "Admin archived successfully" });
     } catch (error) {
       console.error("Error deleting admin:", error);
+      if (error instanceof ArchiveError) {
+        return res.status(error.status).json({ message: error.message });
+      }
       res.status(500).json({ message: "Failed to delete admin" });
     }
   });
@@ -4676,7 +5000,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   app.put('/api/system-settings', requireAuth, requireRole(['developer']), async (req: any, res) => {
     try {
-      const updatedSettings = await storage.updateSystemSettings(req.body, req.session.userId);
+      const { id, updatedAt, updatedBy, createdAt, smtpPassword, ...settings } = req.body;
+      // The stored password is never sent to the browser, so a blank value means "unchanged"
+      if (smtpPassword) settings.smtpPassword = smtpPassword;
+      const updatedSettings = await storage.updateSystemSettings(settings, req.session.user.id);
       res.json(updatedSettings);
     } catch (error) {
       console.error("Error updating system settings:", error);
@@ -4906,6 +5233,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         if (!receiverStudent || receiverStudent.counselorId !== counselor.id) {
           return res.status(403).json({ message: "Can only send messages to your assigned students" });
         }
+      }
+
+      if (req.session.user.role === 'admin' && !(await findManagedUser(req.session.user, messageData.receiverId))) {
+        return res.status(403).json({ message: "Can only send messages to your own counselors and students" });
       }
 
       const newMessage = await storage.createMessage(messageData);

@@ -33,10 +33,56 @@ interface SidebarProps {
   user: User;
 }
 
-interface NavItem {
+export interface NavItem {
   path: string;
   label: string;
   icon: React.ElementType;
+}
+
+export function getNavItems(role: User["role"]): NavItem[] {
+  switch (role) {
+    case 'developer':
+      return [
+        { path: "/", label: "Dashboard", icon: LayoutDashboard },
+        { path: "/admin-management", label: "Admin Management", icon: Building2 },
+        { path: "/system-settings", label: "System Settings", icon: Settings },
+      ];
+    case 'admin':
+      return [
+        { path: "/", label: "Dashboard", icon: LayoutDashboard },
+        { path: "/admin/students", label: "Students", icon: Users },
+        { path: "/admin/counselors", label: "Counselors", icon: Bus },
+        { path: "/admin/archives", label: "Archives", icon: Archive },
+        { path: "/admin/fields", label: "Profile Fields", icon: ListCheck },
+        { path: "/admin/tasks", label: "Tasks", icon: Target },
+        { path: "/admin/documents", label: "Documents", icon: FileText },
+        { path: "/admin/planner", label: "Planner", icon: Calendar },
+        { path: "/admin/universities", label: "Universities", icon: University },
+        { path: "/admin/profile", label: "Profile", icon: UserIcon },
+      ];
+    case 'counselor':
+      return [
+        { path: "/", label: "Dashboard", icon: LayoutDashboard },
+        { path: "/counselor/students", label: "Students", icon: Users },
+        { path: "/counselor/tasks", label: "Tasks", icon: Target },
+        { path: "/counselor/documents", label: "Documents", icon: FileText },
+        { path: "/counselor/planner", label: "Planner", icon: Calendar },
+        { path: "/counselor/universities", label: "Universities", icon: University },
+        { path: "/counselor/profile", label: "Profile", icon: UserIcon },
+      ];
+    case 'student':
+      return [
+        { path: "/", label: "Dashboard", icon: LayoutDashboard },
+        { path: "/student/profile", label: "Profile", icon: UserIcon },
+        { path: "/student/activities", label: "Activities", icon: Trophy },
+        { path: "/student/tasks", label: "Tasks", icon: Target },
+        { path: "/student/documents", label: "Documents", icon: FileText },
+        { path: "/student/planner", label: "Planner", icon: Calendar },
+        { path: "/student/universities", label: "Universities", icon: University },
+      ];
+    default:
+      return [];
+  }
 }
 
 export default function Sidebar({ user }: SidebarProps) {
@@ -44,53 +90,7 @@ export default function Sidebar({ user }: SidebarProps) {
   const { sidebarMode, isMobile } = useResponsive();
   const { state, setOpenMobile } = useSidebar();
 
-  const getNavItems = (): NavItem[] => {
-    switch (user.role) {
-      case 'developer':
-        return [
-          { path: "/", label: "Dashboard", icon: LayoutDashboard },
-          { path: "/admin-management", label: "Admin Management", icon: Building2 },
-          { path: "/system-settings", label: "System Settings", icon: Settings },
-        ];
-      case 'admin':
-        return [
-          { path: "/", label: "Dashboard", icon: LayoutDashboard },
-          { path: "/admin/students", label: "Students", icon: Users },
-          { path: "/admin/counselors", label: "Counselors", icon: Bus },
-          { path: "/admin/archives", label: "Archives", icon: Archive },
-          { path: "/admin/fields", label: "Profile Fields", icon: ListCheck },
-          { path: "/admin/tasks", label: "Tasks", icon: Target },
-          { path: "/admin/documents", label: "Documents", icon: FileText },
-          { path: "/admin/planner", label: "Planner", icon: Calendar },
-          { path: "/admin/universities", label: "Universities", icon: University },
-          { path: "/admin/profile", label: "Profile", icon: UserIcon },
-        ];
-      case 'counselor':
-        return [
-          { path: "/", label: "Dashboard", icon: LayoutDashboard },
-          { path: "/counselor/students", label: "Students", icon: Users },
-          { path: "/counselor/tasks", label: "Tasks", icon: Target },
-          { path: "/counselor/documents", label: "Documents", icon: FileText },
-          { path: "/counselor/planner", label: "Planner", icon: Calendar },
-          { path: "/counselor/universities", label: "Universities", icon: University },
-          { path: "/counselor/profile", label: "Profile", icon: UserIcon },
-        ];
-      case 'student':
-        return [
-          { path: "/", label: "Dashboard", icon: LayoutDashboard },
-          { path: "/student/profile", label: "Profile", icon: UserIcon },
-          { path: "/student/activities", label: "Activities", icon: Trophy },
-          { path: "/student/tasks", label: "Tasks", icon: Target },
-          { path: "/student/documents", label: "Documents", icon: FileText },
-          { path: "/student/planner", label: "Planner", icon: Calendar },
-          { path: "/student/universities", label: "Universities", icon: University },
-        ];
-      default:
-        return [];
-    }
-  };
-
-  const navItems = getNavItems();
+  const navItems = getNavItems(user.role);
 
   const handleNavigationClick = () => {
     if (sidebarMode === 'offcanvas') {

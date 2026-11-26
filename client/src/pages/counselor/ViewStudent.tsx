@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ArrowLeft, User, GraduationCap, Activity, Target, Clock, Mail, Phone, BookOpen, Edit, Key, Building2, Globe } from "lucide-react";
 import ActivityLocker from "@/components/ActivityLocker";
+import StudentReportButton from "@/components/StudentReportDialog";
 import { formatDate } from "@/lib/utils";
 
 interface Student {
@@ -181,6 +182,7 @@ export default function CounselorViewStudent({ studentId }: CounselorViewStudent
           </div>
         </div>
         <div className="flex items-center space-x-2">
+          <StudentReportButton studentId={student.id} />
           <Button onClick={() => setLocation(`/counselor/students/edit/${student.adminStudentId}`)}>
             <Edit className="w-4 h-4 mr-2" />
             Edit Profile

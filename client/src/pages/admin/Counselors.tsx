@@ -357,7 +357,7 @@ export default function AdminCounselors() {
                   <span className="font-semibold">
                     {counselorToDelete?.user?.firstName} {counselorToDelete?.user?.lastName}
                   </span>
-                  ? This action cannot be undone and will permanently remove the counselor's account and all associated data.
+                  ? The counselor will be archived and can no longer log in. You can restore them from Archives for 6 months; after that their personal details are permanently cleared.
                 </div>
               )}
             </AlertDialogDescription>

@@ -7,6 +7,8 @@ import { buttonVariants } from "@/components/ui/button"
 
 export type CalendarProps = React.ComponentProps<typeof DayPicker> & {
   eventDates?: Date[]
+  // Dates with events from an external calendar (e.g. Google), shown with an underline
+  externalEventDates?: Date[]
 }
 
 function Calendar({
@@ -14,6 +16,7 @@ function Calendar({
   classNames,
   showOutsideDays = true,
   eventDates = [],
+  externalEventDates = [],
   ...props
 }: CalendarProps) {
   return (
@@ -22,9 +25,11 @@ function Calendar({
       className={cn("p-3", className)}
       modifiers={{
         hasEvent: eventDates,
+        hasExternalEvent: externalEventDates,
       }}
       modifiersClassNames={{
         hasEvent: "text-orange-600 font-semibold",
+        hasExternalEvent: "underline decoration-sky-500 decoration-2 underline-offset-4",
       }}
       classNames={{
         months: "flex flex-col sm:flex-row space-y-4 sm:space-x-4 sm:space-y-0",

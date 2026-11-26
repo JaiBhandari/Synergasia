@@ -9,6 +9,11 @@ declare module "express-session" {
       firstName: string | null;
       lastName: string | null;
     };
+    googleOAuth?: {
+      state: string;
+      returnTo: string;
+      timeZone?: string;
+    };
   }
 }
 

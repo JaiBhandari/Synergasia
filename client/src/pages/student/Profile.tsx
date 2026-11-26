@@ -17,6 +17,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { User, Mail, Lock, Save, Eye, EyeOff, BookOpen, ChevronDown, Bell, CheckCircle } from "lucide-react";
 import { apiRequest } from "@/lib/queryClient";
+import StudentReportButton from "@/components/StudentReportDialog";
 import { useToast } from "@/hooks/use-toast";
 import { isUnauthorizedError } from "@/lib/authUtils";
 import { subscribeToPushNotifications, unsubscribeFromPushNotifications } from "@/lib/pushNotifications";
@@ -575,9 +576,12 @@ export default function StudentProfile() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold text-gray-900">My Profile</h1>
-        <p className="text-gray-600">Complete your profile to help counselors assist you better</p>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold text-gray-900">My Profile</h1>
+          <p className="text-gray-600">Complete your profile to help counselors assist you better</p>
+        </div>
+        <StudentReportButton studentId={student?.id} />
       </div>
 
       {/* Show loading state while categories are being fetched */}
@@ -599,43 +603,38 @@ export default function StudentProfile() {
         </Card>
       ) : (
         <Tabs value={activeCategory} onValueChange={handleTabChange} className="space-y-6">
-          <div className={`flex w-full rounded-lg bg-muted p-1 text-muted-foreground ${
-            shouldUseDropdown ? 'justify-between' : 'justify-center'
-          }`}>
+          <div
+            className="grid w-full gap-1 rounded-lg bg-muted p-1 text-muted-foreground"
+            style={{ gridTemplateColumns: `repeat(${visibleTabs.length + (shouldUseDropdown ? 1 : 0)}, minmax(0, 1fr))` }}
+          >
             {/* Visible tabs */}
-            <div className={`grid ${
-              visibleTabs.length === 1 ? 'grid-cols-1' :
-              visibleTabs.length === 2 ? 'grid-cols-2' :
-              'grid-cols-3'
-            } ${shouldUseDropdown ? 'flex-1' : 'w-full'}`}>
-              {visibleTabs.map((category: any) => (
-                <button
-                  key={category.value}
-                  onClick={() => handleTabChange(category.value)}
-                  className={`inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
-                    activeCategory === category.value
-                      ? 'bg-background text-foreground shadow-sm'
-                      : 'hover:bg-background/50'
-                  }`}
-                >
-                  {category.label}
-                </button>
-              ))}
-            </div>
-            
+            {visibleTabs.map((category: any) => (
+              <button
+                key={category.value}
+                onClick={() => handleTabChange(category.value)}
+                className={`inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
+                  activeCategory === category.value
+                    ? 'bg-background text-foreground shadow-sm'
+                    : 'hover:bg-background/50'
+                }`}
+              >
+                <span className="truncate">{category.label}</span>
+              </button>
+            ))}
+
             {/* More dropdown */}
             {shouldUseDropdown && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
-                    className={`inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ml-1 ${
+                    className={`inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-background transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
                       activeInDropdown
                         ? 'bg-background text-foreground shadow-sm'
                         : 'hover:bg-background/50'
                     }`}
                   >
-                    {activeInDropdown ? activeCategoryLabel : 'More'}
-                    <ChevronDown className="ml-2 h-4 w-4" />
+                    <span className="truncate">{activeInDropdown ? activeCategoryLabel : 'More'}</span>
+                    <ChevronDown className="ml-2 h-4 w-4 shrink-0" />
                   </button>
                 </DropdownMenuTrigger>
                 <DropdownMenuContent align="end">

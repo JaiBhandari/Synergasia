@@ -11,6 +11,7 @@ import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
 import { formatDate } from "@/lib/utils";
 import RestoreDialog from "@/components/RestoreDialog";
+import { purgeDate } from "@shared/retention";
 import type { Counselor, Student, User } from "@shared/schema";
 
 type ArchivedStudentRow = Student & { user?: User; deletedByUser?: { firstName?: string; lastName?: string; role?: string } | null };
@@ -148,7 +149,7 @@ export default function Archives() {
           <Archive className="h-8 w-8 text-gray-600" />
           <div>
             <h1 className="text-3xl font-bold text-gray-900">Archives</h1>
-            <p className="text-gray-600">Audit trail for all archived records</p>
+            <p className="text-gray-600">Archived accounts can be restored for 6 months. After that their personal details are cleared.</p>
           </div>
         </div>
         <Badge variant="outline" className="text-gray-600">
@@ -242,7 +243,7 @@ export default function Archives() {
                                   <p className="font-medium text-gray-700">
                                     {student.user?.firstName} {student.user?.lastName}
                                   </p>
-                                  <p className="text-sm text-gray-400 italic">Email removed</p>
+                                  <p className="text-sm text-gray-400">{student.user?.email}</p>
                                   <p className="text-xs text-gray-400">ID: STU-{student.adminStudentId}</p>
                                 </div>
                               </div>
@@ -258,6 +259,9 @@ export default function Archives() {
                               <span className="text-sm text-red-600">
                                 {student.user?.deletedAt ? formatDate(student.user.deletedAt) : "Unknown"}
                               </span>
+                              {student.user?.deletedAt && (
+                                <p className="text-xs text-gray-400">Details cleared {formatDate(purgeDate(student.user.deletedAt))}</p>
+                              )}
                             </td>
                             <td className="py-4 px-6">
                               <DeletedByCell deletedByUser={(student as any).deletedByUser} />
@@ -341,7 +345,7 @@ export default function Archives() {
                                 <p className="font-medium text-gray-700">
                                   {counselor.user?.firstName} {counselor.user?.lastName}
                                 </p>
-                                <p className="text-sm text-gray-400 italic">Email removed</p>
+                                <p className="text-sm text-gray-400">{counselor.user?.email}</p>
                                 <p className="text-xs text-gray-400">ID: COUN-{counselor.adminCounselorId}</p>
                               </div>
                             </div>
@@ -353,6 +357,9 @@ export default function Archives() {
                             <span className="text-sm text-red-600">
                               {counselor.user?.deletedAt ? formatDate(counselor.user.deletedAt) : "Unknown"}
                             </span>
+                            {counselor.user?.deletedAt && (
+                              <p className="text-xs text-gray-400">Details cleared {formatDate(purgeDate(counselor.user.deletedAt))}</p>
+                            )}
                           </td>
                           <td className="py-4 px-6">
                             <DeletedByCell deletedByUser={(counselor as any).deletedByUser} />

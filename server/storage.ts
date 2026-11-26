@@ -45,7 +45,9 @@ import {
   type InsertSystemSettings,
 } from "@shared/schema";
 import { db } from "./db";
-import { eq, and, like, or, desc, asc, gte, gt, isNull, isNotNull, sql, count, max, inArray } from "drizzle-orm";
+import { syncPlannerEvent, unsyncPlannerEvent } from "./googleCalendar";
+import { archiveUser, archiveAdmin, restoreAccount, restoreAdminAccount } from "./archive";
+import { eq, and, like, or, desc, asc, gte, gt, isNull, isNotNull, sql, count, max, inArray, type AnyColumn } from "drizzle-orm";
 import { 
   encryptObjectFields, 
   decryptObjectFields, 
@@ -192,7 +194,7 @@ export interface IStorage {
   getAdminCount(): Promise<number>;
   getCounselorCount(): Promise<number>;
   getStudentCount(): Promise<number>;
-  deleteUser(id: string): Promise<void>;
+  deleteUser(id: string, deletedBy: string): Promise<void>;
   
   // Archived data operations
   getArchivedStudents(adminId: string): Promise<Student[]>;
@@ -202,12 +204,20 @@ export interface IStorage {
   // Restore operations
   restoreStudent(adminStudentId: number, adminId: string, email: string): Promise<Student>;
   restoreCounselor(adminCounselorId: number, adminId: string, email: string): Promise<Counselor>;
-  restoreAdmin(adminId: string, email: string): Promise<User>;
+  restoreAdmin(adminId: string, email: string): Promise<{ admin: User; restored: number; skipped: number }>;
   
   // System Settings operations
   getSystemSettings(): Promise<SystemSettings | undefined>;
   updateSystemSettings(settings: Partial<InsertSystemSettings>, updatedBy: string): Promise<SystemSettings>;
   checkDatabaseStatus(): Promise<{ connected: boolean; activeConnections?: number; maxConnections?: number }>;
+}
+
+// Matches rows whose student column is empty or points at a student who isn't archived.
+function notArchivedStudent(studentColumn: AnyColumn) {
+  return sql`NOT EXISTS (
+    SELECT 1 FROM ${students} s JOIN ${users} u ON u.id = s.user_id
+    WHERE s.id = ${studentColumn} AND u.is_deleted = true
+  )`;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -335,7 +345,11 @@ export class DatabaseStorage implements IStorage {
     const [user] = await db
       .select()
       .from(users)
-      .where(and(eq(users.resetToken, token), gte(users.resetTokenExpiry, new Date())));
+      .where(and(
+        eq(users.resetToken, token),
+        gte(users.resetTokenExpiry, new Date()),
+        or(isNull(users.isDeleted), eq(users.isDeleted, false))
+      ));
     return user;
   }
 
@@ -521,31 +535,12 @@ export class DatabaseStorage implements IStorage {
     return updatedStudent;
   }
 
+  // Archives the account. Tasks, activities, documents and the rest are kept for restore;
+  // see server/archive.ts for what happens after the retention period.
   async deleteStudent(id: number, deletedBy: string): Promise<void> {
-    // Get the student to find the associated user
     const [student] = await db.select().from(students).where(eq(students.id, id));
     if (student) {
-      // Delete all related data for this student explicitly
-      // (cascade on students.id won't fire since we soft-delete the user, not the student record)
-      await db.delete(tasks).where(eq(tasks.studentId, id));
-      await db.delete(activities).where(eq(activities.studentId, id));
-      await db.delete(documents).where(eq(documents.studentId, id));
-      await db.delete(notifications).where(eq(notifications.studentId, id));
-
-      // Delete planner events created for this student's user account
-      await db.delete(plannerEvents).where(eq(plannerEvents.userId, student.userId));
-
-      // Mark the user as deleted instead of removing the student record
-      await db
-        .update(users)
-        .set({ 
-          isDeleted: true, 
-          deletedAt: new Date(),
-          deletedBy,
-          email: null, // Clear email to allow reuse
-          emailHash: null // Clear emailHash to allow reuse
-        })
-        .where(eq(users.id, student.userId));
+      await archiveUser(student.userId, deletedBy);
     }
   }
 
@@ -728,17 +723,7 @@ export class DatabaseStorage implements IStorage {
         throw new Error(`Cannot delete counselor - they have ${assignedStudents[0]?.count || 0} student(s) assigned. Please unassign all students first.`);
       }
       
-      // Mark the user as deleted instead of removing the counselor record
-      await db
-        .update(users)
-        .set({ 
-          isDeleted: true, 
-          deletedAt: new Date(),
-          deletedBy,
-          email: null, // Clear email to allow reuse
-          emailHash: null // Clear emailHash to allow reuse
-        })
-        .where(eq(users.id, counselor.userId));
+      await archiveUser(counselor.userId, deletedBy);
     }
   }
 
@@ -1230,23 +1215,15 @@ export class DatabaseStorage implements IStorage {
 
   // Task operations
   async getTasks(studentId?: number, counselorId?: number, adminId?: string, limit: number = 100): Promise<Task[]> {
-    const conditions = [];
+    const conditions = [notArchivedStudent(tasks.studentId)];
     if (studentId) conditions.push(eq(tasks.studentId, studentId));
     if (counselorId) conditions.push(eq(tasks.counselorId, counselorId));
     if (adminId) conditions.push(eq(tasks.adminId, adminId));
     
-    if (conditions.length > 0) {
-      return await db
-        .select()
-        .from(tasks)
-        .where(and(...conditions))
-        .orderBy(desc(tasks.createdAt))
-        .limit(limit);
-    }
-    
     return await db
       .select()
       .from(tasks)
+      .where(and(...conditions))
       .orderBy(desc(tasks.createdAt))
       .limit(limit);
   }
@@ -1411,6 +1388,7 @@ export class DatabaseStorage implements IStorage {
 
   async createPlannerEvent(event: InsertPlannerEvent & { createdById: string }): Promise<PlannerEvent> {
     const [newEvent] = await db.insert(plannerEvents).values(event).returning();
+    syncPlannerEvent(newEvent);
     return newEvent;
   }
 
@@ -1427,6 +1405,7 @@ export class DatabaseStorage implements IStorage {
     }
 
     const [newEvent] = await db.insert(plannerEvents).values(event).returning();
+    syncPlannerEvent(newEvent);
     return newEvent;
   }
 
@@ -1436,11 +1415,13 @@ export class DatabaseStorage implements IStorage {
       .set(event)
       .where(eq(plannerEvents.id, id))
       .returning();
+    if (updatedEvent) syncPlannerEvent(updatedEvent);
     return updatedEvent;
   }
 
   async deletePlannerEvent(id: number): Promise<void> {
-    await db.delete(plannerEvents).where(eq(plannerEvents.id, id));
+    const [deleted] = await db.delete(plannerEvents).where(eq(plannerEvents.id, id)).returning();
+    if (deleted) unsyncPlannerEvent(deleted);
   }
 
   // Document operations
@@ -1602,7 +1583,7 @@ export class DatabaseStorage implements IStorage {
     const baseNotifications = await db
       .select()
       .from(notifications)
-      .where(eq(notifications.userId, userId))
+      .where(and(eq(notifications.userId, userId), notArchivedStudent(notifications.studentId)))
       .orderBy(desc(notifications.createdAt))
       .limit(limit);
     
@@ -1682,7 +1663,7 @@ export class DatabaseStorage implements IStorage {
     const [result] = await db
       .select({ count: count() })
       .from(notifications)
-      .where(and(eq(notifications.userId, userId), eq(notifications.isRead, false)));
+      .where(and(eq(notifications.userId, userId), eq(notifications.isRead, false), notArchivedStudent(notifications.studentId)));
     return result.count;
   }
 
@@ -2016,7 +1997,8 @@ export class DatabaseStorage implements IStorage {
       .from(users)
       .where(and(
         eq(users.role, 'admin'),
-        eq(users.isDeleted, true)
+        eq(users.isDeleted, true),
+        isNotNull(users.email)
       ))
       .orderBy(desc(users.deletedAt));
 
@@ -2065,7 +2047,8 @@ export class DatabaseStorage implements IStorage {
       .where(and(
         eq(students.adminId, adminId),
         eq(users.isDeleted, true),
-        isNotNull(users.deletedAt)
+        isNotNull(users.deletedAt),
+        isNotNull(users.email)
       ))
       .orderBy(desc(users.deletedAt));
 
@@ -2112,7 +2095,8 @@ export class DatabaseStorage implements IStorage {
       .where(and(
         eq(counselors.adminId, adminId),
         eq(users.isDeleted, true),
-        isNotNull(users.deletedAt)
+        isNotNull(users.deletedAt),
+        isNotNull(users.email)
       ))
       .orderBy(desc(users.deletedAt));
 
@@ -2163,7 +2147,8 @@ export class DatabaseStorage implements IStorage {
       .where(and(
         eq(users.role, 'admin'),
         eq(users.isDeleted, true),
-        isNotNull(users.deletedAt)
+        isNotNull(users.deletedAt),
+        isNotNull(users.email)
       ))
       .orderBy(desc(users.deletedAt));
 
@@ -2221,37 +2206,7 @@ export class DatabaseStorage implements IStorage {
       throw new Error(`Student with admin ID ${adminStudentId} not found`);
     }
 
-    // Check if the student is actually soft-deleted
-    if (!student.users.isDeleted) {
-      throw new Error(`Student with admin ID ${adminStudentId} is not archived`);
-    }
-
-    // Validate and normalize the provided email
-    const normalizedEmail = email.toLowerCase().trim();
-    if (!normalizedEmail) {
-      throw new Error('Email is required for restoration');
-    }
-
-    // Decrypt the original email and verify it matches
-    if (!student.users.email) {
-      throw new Error('Original email not found for this student');
-    }
-    const originalEmail = decryptField(student.users.email);
-    const normalizedOriginalEmail = originalEmail.toLowerCase().trim();
-    
-    if (normalizedEmail !== normalizedOriginalEmail) {
-      throw new Error('Email does not match the original account email. Please enter the correct email address.');
-    }
-
-    // Restore the user record (email remains unchanged)
-    await db
-      .update(users)
-      .set({
-        isDeleted: false,
-        deletedAt: null,
-        updatedAt: new Date()
-      })
-      .where(eq(users.id, student.users.id));
+    await restoreAccount(student.users.id, email, 'student');
 
     // Return the restored student with user information
     const restoredStudent = await this.getStudentByAdminStudentId(adminStudentId, adminId);
@@ -2277,37 +2232,7 @@ export class DatabaseStorage implements IStorage {
       throw new Error(`Counselor with admin ID ${adminCounselorId} not found`);
     }
 
-    // Check if the counselor is actually soft-deleted
-    if (!counselor.users.isDeleted) {
-      throw new Error(`Counselor with admin ID ${adminCounselorId} is not archived`);
-    }
-
-    // Validate and normalize the provided email
-    const normalizedEmail = email.toLowerCase().trim();
-    if (!normalizedEmail) {
-      throw new Error('Email is required for restoration');
-    }
-
-    // Decrypt the original email and verify it matches
-    if (!counselor.users.email) {
-      throw new Error('Original email not found for this counselor');
-    }
-    const originalEmail = decryptField(counselor.users.email);
-    const normalizedOriginalEmail = originalEmail.toLowerCase().trim();
-    
-    if (normalizedEmail !== normalizedOriginalEmail) {
-      throw new Error('Email does not match the original account email. Please enter the correct email address.');
-    }
-
-    // Restore the user record (email remains unchanged)
-    await db
-      .update(users)
-      .set({
-        isDeleted: false,
-        deletedAt: null,
-        updatedAt: new Date()
-      })
-      .where(eq(users.id, counselor.users.id));
+    await restoreAccount(counselor.users.id, email, 'counselor');
 
     // Return the restored counselor with user information
     const restoredCounselor = await this.getCounselorByAdminCounselorId(adminCounselorId, adminId);
@@ -2318,59 +2243,13 @@ export class DatabaseStorage implements IStorage {
     return restoredCounselor;
   }
 
-  async restoreAdmin(adminId: string, email: string): Promise<User> {
-    // Find the admin user
-    const [admin] = await db
-      .select()
-      .from(users)
-      .where(and(
-        eq(users.id, adminId),
-        eq(users.role, 'admin')
-      ));
-
+  async restoreAdmin(adminId: string, email: string): Promise<{ admin: User; restored: number; skipped: number }> {
+    const counts = await restoreAdminAccount(adminId, email);
+    const admin = await this.getUser(adminId);
     if (!admin) {
-      throw new Error(`Admin with ID ${adminId} not found`);
-    }
-
-    // Check if the admin is actually soft-deleted
-    if (!admin.isDeleted) {
-      throw new Error(`Admin with ID ${adminId} is not archived`);
-    }
-
-    // Validate and normalize the provided email
-    const normalizedEmail = email.toLowerCase().trim();
-    if (!normalizedEmail) {
-      throw new Error('Email is required for restoration');
-    }
-
-    // Decrypt the original email and verify it matches
-    if (!admin.email) {
-      throw new Error('Original email not found for this admin');
-    }
-    const originalEmail = decryptField(admin.email);
-    const normalizedOriginalEmail = originalEmail.toLowerCase().trim();
-    
-    if (normalizedEmail !== normalizedOriginalEmail) {
-      throw new Error('Email does not match the original account email. Please enter the correct email address.');
-    }
-
-    // Restore the user record (email remains unchanged)
-    await db
-      .update(users)
-      .set({
-        isDeleted: false,
-        deletedAt: null,
-        updatedAt: new Date()
-      })
-      .where(eq(users.id, adminId));
-
-    // Return the restored admin
-    const restoredAdmin = await this.getUser(adminId);
-    if (!restoredAdmin) {
       throw new Error('Failed to retrieve restored admin');
     }
-
-    return restoredAdmin;
+    return { admin, ...counts };
   }
 
   async updateAdmin(adminId: string, updateData: { email?: string; firstName?: string; lastName?: string; password?: string }): Promise<void> {
@@ -2441,75 +2320,9 @@ export class DatabaseStorage implements IStorage {
     return result.count || 0;
   }
 
-  async deleteUser(id: string): Promise<void> {
-    // Use a transaction to ensure data consistency during cascading deletion
-    await db.transaction(async (tx) => {
-      // First, get the user to check their role
-      const [userToDelete] = await tx
-        .select()
-        .from(users)
-        .where(eq(users.id, id));
-
-      if (!userToDelete) {
-        throw new Error(`User with id ${id} not found`);
-      }
-
-      // If deleting an admin, cascade soft delete to all their managed users
-      if (userToDelete.role === 'admin') {
-        // Find all counselors managed by this admin and soft delete their user records
-        const counselorsUnderAdmin = await tx
-          .select({ userId: counselors.userId })
-          .from(counselors)
-          .where(eq(counselors.adminId, id));
-
-        if (counselorsUnderAdmin.length > 0) {
-          const counselorUserIds = counselorsUnderAdmin.map(c => c.userId);
-          await tx
-            .update(users)
-            .set({
-              isDeleted: true,
-              deletedAt: new Date(),
-              deletedBy: id,
-              email: null,
-              emailHash: null
-            })
-            .where(or(...counselorUserIds.map(userId => eq(users.id, userId))));
-        }
-
-        // Find all students managed by this admin and soft delete their user records
-        const studentsUnderAdmin = await tx
-          .select({ userId: students.userId })
-          .from(students)
-          .leftJoin(users, eq(students.userId, users.id))
-          .where(eq(users.adminId, id));
-
-        if (studentsUnderAdmin.length > 0) {
-          const studentUserIds = studentsUnderAdmin.map(s => s.userId);
-          await tx
-            .update(users)
-            .set({
-              isDeleted: true,
-              deletedAt: new Date(),
-              deletedBy: id,
-              email: null,
-              emailHash: null
-            })
-            .where(or(...studentUserIds.map(userId => eq(users.id, userId))));
-        }
-      }
-
-      // Finally, soft delete the target user
-      await tx
-        .update(users)
-        .set({
-          isDeleted: true,
-          deletedAt: new Date(),
-          deletedBy: id,
-          email: null,
-          emailHash: null
-        })
-        .where(eq(users.id, id));
-    });
+  // Archives an admin along with their counselors and students.
+  async deleteUser(id: string, deletedBy: string): Promise<void> {
+    await archiveAdmin(id, deletedBy);
   }
 
   // System Settings operations

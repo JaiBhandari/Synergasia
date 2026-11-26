@@ -5,13 +5,15 @@
 // All user data must be encrypted through the storage layer.
 import { DatabaseStorage } from './server/storage.js';
 import bcrypt from 'bcrypt';
+import { setupPassword } from './server/setupPassword.js';
 
 async function createDeveloper() {
   try {
     console.log('Creating developer account with proper encryption...');
     
     const storage = new DatabaseStorage();
-    const hashedPassword = await bcrypt.hash('dev123', 10);
+    const password = setupPassword('DEVELOPER_PASSWORD', 'dev123');
+    const hashedPassword = await bcrypt.hash(password, 10);
     
     // Use proper storage.upsertUser to ensure encryption
     const developer = await storage.upsertUser({
@@ -26,7 +28,7 @@ async function createDeveloper() {
     console.log('✓ Developer account created/updated with proper encryption');
     console.log('\nDeveloper Login Credentials:');
     console.log('Email: developer@synergasia.com');
-    console.log('Password: dev123');
+    console.log(process.env.DEVELOPER_PASSWORD ? 'Password: the value of DEVELOPER_PASSWORD' : 'Password: ' + password);
     console.log('\nAccess the developer dashboard at: /login');
     
     // Verify the user can be found by email

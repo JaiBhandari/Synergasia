@@ -587,19 +587,19 @@ export default function AdminTasks() {
       </div>
 
       {/* Filters */}
-      <div className="flex items-center space-x-4 flex-wrap gap-2">
-        <div className="relative">
+      <div className="flex flex-wrap items-center gap-4">
+        <div className="relative min-w-[16rem] flex-1">
           <Search className="absolute left-3 top-3 h-4 w-4 text-gray-400" />
           <Input
             placeholder="Search tasks..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="pl-10 w-80"
+            className="pl-10 w-full"
           />
         </div>
 
         <Select value={filterStatus} onValueChange={setFilterStatus}>
-          <SelectTrigger className="w-40">
+          <SelectTrigger className="w-48">
             <SelectValue placeholder="Status" />
           </SelectTrigger>
           <SelectContent>
@@ -628,7 +628,7 @@ export default function AdminTasks() {
           setItemsPerPage(parseInt(value));
           setCurrentPage(1);
         }}>
-          <SelectTrigger className="w-40">
+          <SelectTrigger className="w-48">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

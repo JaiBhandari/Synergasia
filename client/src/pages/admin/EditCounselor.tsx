@@ -129,7 +129,7 @@ export default function EditCounselor() {
       if (!counselor?.id) {
         throw new Error("Counselor ID is required");
       }
-      return await apiRequest(`/api/counselors/${counselor.id}/password`, "PUT", {
+      return await apiRequest(`/api/counselors/${counselor.adminCounselorId}/password`, "PUT", {
         password: data.password,
       });
     },

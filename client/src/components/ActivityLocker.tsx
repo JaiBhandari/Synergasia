@@ -489,10 +489,10 @@ export default function ActivityLocker({ studentId, isReadOnly = false, userRole
       </div>
 
       {/* Activity Type Filter */}
-      <div className="flex space-x-1 bg-gray-100 rounded-lg p-1">
+      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-1 bg-gray-100 rounded-lg p-1">
         <button
           onClick={() => setSelectedType("all")}
-          className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+          className={`w-full truncate px-4 py-2 rounded-md text-sm font-medium transition-colors ${
             selectedType === "all"
               ? "bg-white text-primary-600 shadow-sm"
               : "text-gray-600 hover:text-gray-900"
@@ -506,7 +506,7 @@ export default function ActivityLocker({ studentId, isReadOnly = false, userRole
             <button
               key={type.value}
               onClick={() => setSelectedType(type.value)}
-              className={`px-4 py-2 rounded-md text-sm font-medium transition-colors ${
+              className={`w-full truncate px-4 py-2 rounded-md text-sm font-medium transition-colors ${
                 selectedType === type.value
                   ? "bg-white text-primary-600 shadow-sm"
                   : "text-gray-600 hover:text-gray-900"
@@ -539,7 +539,7 @@ export default function ActivityLocker({ studentId, isReadOnly = false, userRole
         {filteredActivities.map((activity: any) => {
           const IconComponent = getActivityIcon(activity.type);
           return (
-            <Card key={activity.id} className="hover:shadow-md transition-shadow">
+            <Card key={activity.id} className="flex flex-col hover:shadow-md transition-shadow">
               <CardHeader className="pb-3">
                 <div className="flex items-start justify-between">
                   <div className="flex items-center space-x-3">
@@ -555,7 +555,7 @@ export default function ActivityLocker({ studentId, isReadOnly = false, userRole
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="space-y-4">
+              <CardContent className="flex flex-1 flex-col space-y-4">
                 <p className="text-gray-600 text-sm line-clamp-3">{activity.description}</p>
                 
                 <div className="space-y-2">
@@ -592,7 +592,7 @@ export default function ActivityLocker({ studentId, isReadOnly = false, userRole
                   </div>
                 )}
 
-                <div className="flex justify-between pt-2">
+                <div className="mt-auto flex justify-between pt-2">
                   <div className="flex space-x-2">
                     {!isReadOnly && (
                       <>
